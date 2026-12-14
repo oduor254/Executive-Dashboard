@@ -881,7 +881,8 @@ def _training_today(location: str) -> None:
     today = date.today()
     if today not in data["days"]:
         return
-    roster, responses = data["roster"], data["responses"]
+    responses = data["responses"]
+    roster = training.due(data, [today])   # who is due today (the module's team, not the old sheets')
     team = roster if location == "All Locations" else roster[roster["Location"] == location]
     got = responses[responses["Day"] == today] if not responses.empty else responses
     if location != "All Locations" and not got.empty:
@@ -978,8 +979,8 @@ def _training(start_date: date, end_date: date, location: str) -> None:
         _kpis_row([
             ("Passed", f"{tracked['Passed'].mean() * 100:.1f}%",
              f"{int(tracked['Passed'].sum()):,} of {len(tracked):,} at the module's pass mark"),
-            ("Redid the Quiz", f"{int((tracked['Attempts'] > 1).sum()):,}",
-             f"avg {tracked['Attempts'].mean():.2f} attempts"),
+            ("Retook the Test", f"{int((tracked['Retakes'] > 0).sum()):,}",
+             f"{int(tracked['Retakes'].sum()):,} retakes · see 🔁 Retakes"),
             ("Late", f"{int((~tracked['On Time'].astype(bool)).sum()):,}", "answered after the day"),
         ])
     notes = [f"{len(days)} questionnaire(s) in this range"]
@@ -999,7 +1000,7 @@ def _training(start_date: date, end_date: date, location: str) -> None:
         return
 
     view = st.segmented_control("Training view", ["🏪 By Shop", "✅ Tracker", "📅 Participation",
-                                                  "🧑‍💼 Respondents", "🎬 Sessions"],
+                                                  "🧑‍💼 Respondents", "🎬 Sessions", "🔁 Retakes"],
                                 default="🏪 By Shop", key="training_view",
                                 label_visibility="collapsed") or "🏪 By Shop"
     if view == "✅ Tracker":
@@ -1207,7 +1208,8 @@ def _training(start_date: date, end_date: date, location: str) -> None:
         sessions["Same Day %"] = (ans["On Time"].mean() * 100).round(1)
         if "Passed" in grid_rows:
             sessions["Passed %"] = (ans["Passed"].mean() * 100).round(1)
-            sessions["Redid the Quiz"] = ans["Attempts"].apply(lambda a: int((a > 1).sum()))
+            sessions["Retook the Test"] = ans["Retakes"].apply(lambda a: int((a > 0).sum()))
+            sessions["Best Score %"] = ans["Best Score %"].mean().round(1)
         topic = answers.groupby("Day")["Tab"].first() if not answers.empty else pd.Series(dtype=str)
         sessions.insert(0, "Topic", topic.reindex(sessions.index))
         sessions = sessions.reset_index().sort_values("Day", ascending=False)
@@ -1215,9 +1217,64 @@ def _training(start_date: date, end_date: date, location: str) -> None:
         with st.container(border=True):
             st.caption("Each day's session, latest first. The topic is the Training module's "
                        "session name (the sheet's tab name before "
-                       f"{training.MODULE_SINCE:%d %b}); **Passed** and **Redid the Quiz** are "
-                       "recorded by the module only (it asks for the video to be watched before the quiz).")
+                       f"{training.MODULE_SINCE:%d %b}); **Passed**, **Retook the Test** and "
+                       "**Best Score** (after any retake; Average Score is the first try) are "
+                       "recorded by the module only.")
             grid.filterable_table(sessions, pinned_columns=("Day",), total=False, height=520)
+
+    elif view == "🔁 Retakes":
+        # The module lets an attendant retake a test; the score that counts
+        # everywhere else is the first try, so this shows what the retakes did.
+        done_rows = (grid_rows[grid_rows["Answered"] & grid_rows["Retakes"].notna()]
+                     if "Retakes" in grid_rows else grid_rows.iloc[0:0])
+        if done_rows.empty:
+            st.info(f"Retakes are recorded by the Training module, from {training.MODULE_SINCE:%d %b %Y}.")
+            return
+        retook = done_rows[done_rows["Retakes"] > 0]
+        first_fail = retook["Score %"] < retook["Pass Mark"]
+        mark = int(done_rows["Pass Mark"].dropna().iloc[0]) if done_rows["Pass Mark"].notna().any() else None
+        _kpis_row([
+            ("Retook the Test", f"{len(retook):,}",
+             f"{len(retook) / len(done_rows) * 100:.1f}% of {len(done_rows):,} tests taken"),
+            ("Retakes", f"{int(retook['Retakes'].sum()):,}", f"by {retook['Email'].nunique():,} people"),
+            ("Passed on a Retake", f"{int((first_fail & retook['Passed'].astype(bool)).sum()):,}",
+             f"of {int(first_fail.sum()):,} who failed the first try" + (f" (pass mark {mark}%)" if mark else "")),
+            ("Still Failed", f"{int((~retook['Passed'].astype(bool)).sum()):,}", "after retaking"),
+            ("Average Gain", f"{(retook['Best Score %'] - retook['Score %']).mean():+.1f} pts"
+             if not retook.empty else "—", "best score − first try"),
+        ])
+        if retook.empty:
+            st.success("Nobody retook a test in this range.")
+            return
+        g = retook.groupby(["Name", "Location"])
+        per = pd.DataFrame({
+            "Tests Retaken": g.size(),
+            "Retakes": g["Retakes"].sum().astype(int),
+            "First Try %": g["Score %"].mean().round(1),
+            "Best Score %": g["Best Score %"].mean().round(1),
+            "Passed on Retake": (first_fail & retook["Passed"].astype(bool)).groupby(
+                [retook["Name"], retook["Location"]]).sum().astype(int),
+            "Still Failed": (~retook["Passed"].astype(bool)).groupby(
+                [retook["Name"], retook["Location"]]).sum().astype(int),
+        })
+        per["Tests Taken"] = done_rows.groupby(["Name", "Location"]).size().reindex(per.index)
+        per = per.reset_index().sort_values(["Tests Retaken", "Retakes"], ascending=False)
+        with st.container(border=True):
+            st.caption("Each person who retook a test in the range. **First Try** is the score that "
+                       "counts on the score cards and rankings; **Best Score** is their best after "
+                       "retaking.")
+            grid.filterable_table(per, pinned_columns=("Name",), height=380)
+        topic = answers.groupby("Day")["Tab"].first() if not answers.empty else pd.Series(dtype=str)
+        detail = retook.assign(Topic=retook["Day"].map(topic),
+                               Result=retook["Passed"].astype(bool).map({True: "Passed", False: "Failed"}))
+        detail = detail.sort_values("Day", ascending=False)
+        detail["Day"] = pd.to_datetime(detail["Day"]).dt.strftime("%a %d %b")
+        with st.container(border=True):
+            st.caption("Every retaken test, latest first.")
+            grid.filterable_table(
+                detail[["Day", "Topic", "Name", "Location", "Score %", "Best Score %", "Retakes", "Result"]]
+                .rename(columns={"Score %": "First Try %"}),
+                pinned_columns=("Day",), total=False, height=420)
 
     else:
         people = summary(grid_rows, ["Name", "Location"])

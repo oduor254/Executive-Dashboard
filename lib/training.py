@@ -183,7 +183,8 @@ def _module(sheet_roster: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, set
         "On Time": done["Status"] == "on_time",
         # Module only (the sheets had no pass mark): blank on sheet days.
         "Passed": done["Passed"].astype(bool),
-        "Attempts": done["Attempts"],
+        "Attempts": done["Attempts"], "Best Score %": done["Best Score %"].round(1),
+        "Retakes": done["Retakes"], "Pass Mark": done["Pass Mark"],
     })
     # Every day a session was due, answered or not.
     return answers, team[["Email", "Name", "Location"]], set(pd.to_datetime(results["Day"]).dt.date)
@@ -289,7 +290,7 @@ def due(data: dict, days: list[date]) -> pd.DataFrame:
         when = pd.to_datetime(rows["Day"])
         rows = rows[~(when < rows["From"]) & ~(when > rows["Until"])].drop(columns=["From", "Until"])
     cols = ["Score %", "Completion %", "On Time"] + [
-        c for c in ("Passed", "Attempts") if c in responses]
+        c for c in ("Passed", "Attempts", "Best Score %", "Retakes", "Pass Mark") if c in responses]
     if rows.empty or responses.empty:
         return rows.assign(Answered=False, **{c: np.nan for c in cols})
     got = responses.set_index(["Email", "Day"])[cols]

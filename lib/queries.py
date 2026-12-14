@@ -5824,7 +5824,8 @@ SELECT r.date AS "Day", s.name AS "Tab", s.question_count AS "Questions",
        LOWER(TRIM(ru.login)) AS "Email", a.name AS "Typed Name", sh.name AS "Shop",
        r.first_score AS "Score %", r.status AS "Status",
        COALESCE(r.passed, FALSE) AS "Passed",
-       r.attempt_count AS "Attempts"
+       r.attempt_count AS "Attempts", r.best_score AS "Best Score %", r.redo_count AS "Retakes",
+       (SELECT pass_mark FROM denri_training_settings ORDER BY id LIMIT 1) AS "Pass Mark"
 FROM denri_training_result r
 JOIN denri_training_session s ON s.id = r.session_id
 JOIN denri_training_attendant a ON a.id = r.attendant_id
