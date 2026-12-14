@@ -5822,7 +5822,9 @@ TRAINING_RESULTS = """
 SELECT r.date AS "Day", s.name AS "Tab", s.question_count AS "Questions",
        (r.completed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Nairobi') AS "Submitted",
        LOWER(TRIM(ru.login)) AS "Email", a.name AS "Typed Name", sh.name AS "Shop",
-       r.first_score AS "Score %", r.status AS "Status"
+       r.first_score AS "Score %", r.status AS "Status",
+       COALESCE(r.passed, FALSE) AS "Passed",
+       r.attempt_count AS "Attempts"
 FROM denri_training_result r
 JOIN denri_training_session s ON s.id = r.session_id
 JOIN denri_training_attendant a ON a.id = r.attendant_id

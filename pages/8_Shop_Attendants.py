@@ -111,7 +111,7 @@ def render_attendants(start_date: date, end_date: date) -> None:
         "like the Sales page (delivery fees out, refunds netted, in KES)."
     )
 
-    # One section at a time: the feedback section reads the Google Sheet and
+    # One section at a time: the feedback section reads the CRM feedback and
     # every converted customer, which is slow, so it only runs when opened.
     sections = ["Sessions", "Score Cards", "Sales Training", "Customer Feedback", "Attendance"]
     if person != ALL_PEOPLE:
@@ -697,7 +697,8 @@ def _feedback_table(start_date: date, end_date: date, location: str, person: str
     items = [
         ("Customers Converted", f"{converted:,}", None),
         ("Gave Feedback", f"{gave:,}", f"{gave / converted * 100:.1f}% of converted" if converted else None),
-        ("Feedback Received", f"{len(window):,}", "all responses in this range"),
+        ("Feedback Received", f"{len(window) if location == 'All Locations' else int((window['Branch'].map(staff_numbers.shop_name) == location).sum()):,}",
+         "all responses in this range" + ("" if location == "All Locations" else f" at {location}")),
     ]
     for col, (label, value, note) in zip(st.columns(len(items)), items):
         with col.container(border=True):
@@ -711,6 +712,8 @@ def _feedback_table(start_date: date, end_date: date, location: str, person: str
     with st.container(border=True):
         grid.filterable_table(table, pinned_columns=("Shop Attendant / BA",), height=420)
 
+    _crm_feedback(start_date, end_date, location, person)
+
     if person != ALL_PEOPLE:
         # A section, not an expander: the grid draws inside an iframe, and in a
         # collapsed expander it sizes itself to nothing and stays blank when
@@ -723,6 +726,58 @@ def _feedback_table(start_date: date, end_date: date, location: str, person: str
             grid.filterable_table(detail.sort_values(["Gave Feedback", "Bought"],
                                                      ascending=[False, False]),
                                   pinned_columns=("Customer",), height=420)
+
+
+def _crm_feedback(start_date: date, end_date: date, location: str, person: str) -> None:
+    """The CRM's Feedback in the range: the forms that name an attendant, their
+    ratings, and the complaints still open."""
+    crm = db.run_query(queries.CRM_FEEDBACK, {"start_date": start_date, "end_date": end_date})
+    crm = crm.assign(Location=crm["Location"].map(staff_numbers.shop_name),
+                     Attendant=crm["Attendant"].str.strip())
+    if location != "All Locations":
+        crm = crm[crm["Location"] == location]
+    if person != ALL_PEOPLE:
+        crm = crm[crm["Attendant"] == person]
+    st.markdown("**Feedback in the CRM** — the forms customers sent, as the CRM's Feedback page holds them")
+    if crm.empty:
+        st.info("No feedback forms in the CRM for this choice.")
+        return
+    complaints = crm[crm["Type"] == "Complaint"]
+    _kpis_row([
+        ("Forms Received", f"{len(crm):,}", f"{crm['Attendant'].notna().sum():,} name an attendant"),
+        ("Overall Rating", f"{crm['Rating'].mean():.2f} / 5" if crm["Rating"].notna().any() else "—",
+         "how the customer rated the visit"),
+        ("Staff Rating", f"{crm['Staff Rating'].mean():.2f} / 5" if crm["Staff Rating"].notna().any() else "—",
+         "the help they got from staff"),
+        ("Complaints", f"{len(complaints):,}",
+         f"{(complaints['Status'] == 'Open').sum():,} still open"),
+    ])
+    named = crm.dropna(subset=["Attendant"])
+    if not named.empty:
+        g = named.groupby(["Attendant", "Location"])
+        per = pd.DataFrame({
+            "Forms Naming Them": g.size(),
+            "Overall Rating": g["Rating"].mean().round(2),
+            "Staff Rating": g["Staff Rating"].mean().round(2),
+            "Appraisals": g["Type"].apply(lambda t: int((t == "Appraisal").sum())),
+            "Complaints": g["Type"].apply(lambda t: int((t == "Complaint").sum())),
+            "Open": g["Status"].apply(lambda s: int((s == "Open").sum())),
+        }).reset_index().rename(columns={"Attendant": "Shop Attendant / BA"})
+        with st.container(border=True):
+            st.caption("Forms where the customer named who served them (the CRM's attendant on "
+                       "the form), with that attendant's ratings and complaints.")
+            grid.filterable_table(per.sort_values(["Forms Naming Them"], ascending=False),
+                                  pinned_columns=("Shop Attendant / BA",), height=380)
+    still_open = complaints[complaints["Status"] == "Open"]
+    if not still_open.empty:
+        with st.container(border=True):
+            st.caption(f"{len(still_open):,} complaint(s) still open in the CRM, latest first — "
+                       "close them there once resolved.")
+            grid.filterable_table(
+                still_open.assign(Submitted=pd.to_datetime(still_open["Submitted"]).dt.strftime("%d %b %H:%M"))[
+                    ["Submitted", "Location", "Customer", "Phone", "Attendant", "Rating", "Staff Rating",
+                     "Feedback"]],
+                pinned_columns=("Submitted",), total=False, height=320)
 
 
 def _person_sales(person: str, start_date: date, end_date: date, location: str) -> None:
@@ -917,6 +972,16 @@ def _training(start_date: date, end_date: date, location: str) -> None:
         (f"Missed {latest:%d %b}" if latest else "Missed Latest",
          f"{len(missed_latest):,}", f"of {len(team):,} on the team list"),
     ])
+    # What only the Training module records (the sheets before 21 Nov had no video or pass mark).
+    tracked = done[done["Passed"].notna()] if "Passed" in done else done.iloc[0:0]
+    if not tracked.empty:
+        _kpis_row([
+            ("Passed", f"{tracked['Passed'].mean() * 100:.1f}%",
+             f"{int(tracked['Passed'].sum()):,} of {len(tracked):,} at the module's pass mark"),
+            ("Redid the Quiz", f"{int((tracked['Attempts'] > 1).sum()):,}",
+             f"avg {tracked['Attempts'].mean():.2f} attempts"),
+            ("Late", f"{int((~tracked['On Time'].astype(bool)).sum()):,}", "answered after the day"),
+        ])
     notes = [f"{len(days)} questionnaire(s) in this range"]
     if today in days:
         notes.append(f"today's ({today:%d %b}) is still open and not counted yet")
@@ -926,12 +991,15 @@ def _training(start_date: date, end_date: date, location: str) -> None:
         " · ".join(notes) + ". Everyone on the team list is expected to answer every "
         "questionnaire. An answer counts for the day of its questionnaire whenever it was "
         "sent; **Answered Same Day** is the share sent that day. **Completion** is the share "
-        "of questions answered; **Score** is the form's own mark.")
+        "of questions answered; **Score** is the first attempt's mark. From "
+        f"{training.MODULE_SINCE:%d %b %Y} everything comes from the Training module (its team "
+        "list, on-time / late status and pass mark); the days before, from the monthly "
+        "Google Sheets.")
     if not expected:
         return
 
     view = st.segmented_control("Training view", ["🏪 By Shop", "✅ Tracker", "📅 Participation",
-                                                  "🧑‍💼 Respondents"],
+                                                  "🧑‍💼 Respondents", "🎬 Sessions"],
                                 default="🏪 By Shop", key="training_view",
                                 label_visibility="collapsed") or "🏪 By Shop"
     if view == "✅ Tracker":
@@ -1129,6 +1197,28 @@ def _training(start_date: date, end_date: date, location: str) -> None:
                 grid.filterable_table(by.sort_values(["Period", "Location", "Name"]),
                                       pinned_columns=("Period",), height=420)
 
+    elif view == "🎬 Sessions":
+        # One row per day's session: its topic and how the team did on it.
+        g = grid_rows.groupby("Day")
+        sessions = pd.DataFrame({"Answers Due": g.size(), "Answered": g["Answered"].sum().astype(int)})
+        sessions["Response Rate %"] = (sessions["Answered"] / sessions["Answers Due"] * 100).round(1)
+        ans = grid_rows[grid_rows["Answered"]].groupby("Day")
+        sessions["Average Score %"] = ans["Score %"].mean().round(1)
+        sessions["Same Day %"] = (ans["On Time"].mean() * 100).round(1)
+        if "Passed" in grid_rows:
+            sessions["Passed %"] = (ans["Passed"].mean() * 100).round(1)
+            sessions["Redid the Quiz"] = ans["Attempts"].apply(lambda a: int((a > 1).sum()))
+        topic = answers.groupby("Day")["Tab"].first() if not answers.empty else pd.Series(dtype=str)
+        sessions.insert(0, "Topic", topic.reindex(sessions.index))
+        sessions = sessions.reset_index().sort_values("Day", ascending=False)
+        sessions["Day"] = pd.to_datetime(sessions["Day"]).dt.strftime("%a %d %b")
+        with st.container(border=True):
+            st.caption("Each day's session, latest first. The topic is the Training module's "
+                       "session name (the sheet's tab name before "
+                       f"{training.MODULE_SINCE:%d %b}); **Passed** and **Redid the Quiz** are "
+                       "recorded by the module only (it asks for the video to be watched before the quiz).")
+            grid.filterable_table(sessions, pinned_columns=("Day",), total=False, height=520)
+
     else:
         people = summary(grid_rows, ["Name", "Location"])
         lowest = grid_rows[grid_rows["Answered"]].groupby(["Name", "Location"])["Score %"].min()
@@ -1160,8 +1250,8 @@ def _training(start_date: date, end_date: date, location: str) -> None:
         strangers = answers[~answers["On List"]] if not answers.empty else answers
         if not strangers.empty:
             st.caption(f"{strangers['Email'].nunique()} people answered but are not on the "
-                       "team list (Sheet1): " + ", ".join(sorted(strangers["Email"].unique()))
-                       + ". Add them to the list to track them.")
+                       "team list: " + ", ".join(sorted(strangers["Email"].unique()))
+                       + ". Add them in the Training module to track them.")
 
 
 def _kpis_row(items: list[tuple[str, str, str | None]]) -> None:

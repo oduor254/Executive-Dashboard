@@ -173,7 +173,7 @@ def _module(sheet_roster: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, set
             for e, n, loc in zip(team["Email"], team["Name"], team["Location"])}
     team["Email"] = team["Email"].map(same)
     results["Email"] = results["Email"].map(lambda e: same.get(e, e))
-    done = results[results["Status"] != "missed"]
+    done = results[results["Status"].isin(["on_time", "late"])]   # pending / missed: not answered
     answers = pd.DataFrame({
         "Day": pd.to_datetime(done["Day"]).dt.date, "Tab": done["Tab"],
         "Submitted": pd.to_datetime(done["Submitted"]), "Email": done["Email"],
@@ -181,6 +181,9 @@ def _module(sheet_roster: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, set
         "Score %": done["Score %"].round(1), "Questions": done["Questions"],
         "Answered": done["Questions"], "Completion %": 100.0,
         "On Time": done["Status"] == "on_time",
+        # Module only (the sheets had no pass mark): blank on sheet days.
+        "Passed": done["Passed"].astype(bool),
+        "Attempts": done["Attempts"],
     })
     # Every day a session was due, answered or not.
     return answers, team[["Email", "Name", "Location"]], set(pd.to_datetime(results["Day"]).dt.date)
@@ -285,7 +288,8 @@ def due(data: dict, days: list[date]) -> pd.DataFrame:
     if "From" in rows:   # only the days each person was on the team
         when = pd.to_datetime(rows["Day"])
         rows = rows[~(when < rows["From"]) & ~(when > rows["Until"])].drop(columns=["From", "Until"])
-    cols = ["Score %", "Completion %", "On Time"]
+    cols = ["Score %", "Completion %", "On Time"] + [
+        c for c in ("Passed", "Attempts") if c in responses]
     if rows.empty or responses.empty:
         return rows.assign(Answered=False, **{c: np.nan for c in cols})
     got = responses.set_index(["Email", "Day"])[cols]
