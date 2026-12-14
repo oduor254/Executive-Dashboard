@@ -18,7 +18,8 @@ shop manager plans who does what each morning. So:
     The role tags (floor / online / admin) hold the current day's role, so
     past days are only known from the day each tag was set. A shop's
     designated responder (DESIGNATED_RESPONDERS — Liz Charo at KTDA) holds
-    it every day they are at work.
+    it every day they are at work, and is scored on RESPONDER_MEASURES
+    (WhatsApp first) while ranked with the attendants.
   * Attendance — from the Attendance app (the shop manager clocks the team in
     and out), on the days each person was rostered, from ATTENDANCE_SINCE.
     Brand ambassadors count only on the days they were clocked in: a day
@@ -82,7 +83,22 @@ BA_MEASURES = [
     ("Customer Feedback", 5, f"feedback received ÷ customers served, against {scorecards.FEEDBACK_TARGET}%"),
     ("Punctuality", 5, "on time on the days they clocked in (late counts half)"),
 ]
+# A shop's designated WhatsApp responder (DESIGNATED_RESPONDERS) stays an
+# attendant of the shop, ranked with the attendants, but sells only what the
+# chats bring in: on the floor measures a full target share buried her. So
+# her card is the WhatsApp work, plus what every attendant is measured on.
+RESPONDER_MEASURES = [
+    ("Respond Fast", 25, "WhatsApp chats answered within 3 min, on every day they were at work"),
+    ("WhatsApp Conversion", 35, "the shop's chats on their working days turned into sales, "
+                                "against the best shop (the website left out)"),
+    ("Basket Value", 10, f"average transaction value against KES {scorecards.BASKET_TARGET:,}"),
+    ("Customer Capture", 10, "sales with the customer's own details captured in Odoo"),
+    ("Training", 10, "sales training scores"),
+    ("Customer Service", 5, "average staff-assistance rating from their customers (of 5)"),
+    ("Attendance", 5, "on time on their rostered days in the Attendance app (late counts half, absent 0)"),
+]
 ATTENDANT, BA = "Attendant", "Brand Ambassador"
+NOT_A_SHOP = {"Website"}   # online store team's chats: not a shop to benchmark against
 
 BULK_MIN_BAGS = 5        # an order of this many bags or more, or a corporate one, is bulk
 BULK_SHARE = 10.0        # bulk sales are expected to be this % of a person's own target
@@ -328,10 +344,17 @@ def attendant_cards(df: pd.DataFrame, people: pd.DataFrame, *, bag_lines: pd.Dat
     t["Online Days"] = 0
     t["Online Chats"] = np.nan
     t["Fast Replies"] = np.nan
+    t["WhatsApp Chats"] = np.nan
+    t["WhatsApp Converted"] = np.nan
+    t["WhatsApp Conversion %"] = np.nan
+    t["WhatsApp Conversion Score"] = np.nan
     t["Designated Responder"] = [DESIGNATED_RESPONDERS.get(loc) == person for person, loc in t.index]
     if chats is not None and not chats.empty and (not online.empty or t["Designated Responder"].any()):
-        c = chats.assign(Date=pd.to_datetime(chats["Date"]).dt.date,
-                         Minutes=pd.to_numeric(chats["First Response (min)"], errors="coerce"))
+        all_chats = chats.assign(Date=pd.to_datetime(chats["Date"]).dt.date)
+        conv_day = all_chats.groupby(["Branch", "Date"])["Converted"].agg(["size", "sum"])
+        shop_rate = all_chats[~all_chats["Branch"].isin(NOT_A_SHOP)].groupby("Branch")["Converted"].mean() * 100
+        best_rate = shop_rate.max()
+        c = all_chats.assign(Minutes=pd.to_numeric(chats["First Response (min)"], errors="coerce"))
         c = c.dropna(subset=["Minutes"])
         per_day = c.groupby(["Branch", "Date"]).agg(Chats=("Minutes", "size"),
                                                     Fast=("Minutes", lambda m: (m <= FAST_REPLY_MIN).sum()))
@@ -342,6 +365,12 @@ def attendant_cards(df: pd.DataFrame, people: pd.DataFrame, *, bag_lines: pd.Dat
                                    & (days_marked["Location"] == loc)]
                 away = set(mine.loc[mine["Status"].isin(NOT_AT_WORK), "Date"])
                 days |= {d for b, d in per_day.index if b == loc and d not in away}
+                conv = conv_day[conv_day.index.isin([(loc, d) for d in days])]
+                if conv["size"].sum() and best_rate > 0:
+                    rate = conv["sum"].sum() / conv["size"].sum() * 100
+                    t.loc[(person, loc), ["WhatsApp Chats", "WhatsApp Converted", "WhatsApp Conversion %",
+                                          "WhatsApp Conversion Score"]] = [
+                        conv["size"].sum(), conv["sum"].sum(), round(rate, 1), rate / best_rate * 100]
             rows = per_day[per_day.index.isin([(loc, d) for d in days])]
             t.loc[(person, loc), "Online Days"] = len(days)
             if rows["Chats"].sum():
@@ -400,7 +429,15 @@ def attendant_cards(df: pd.DataFrame, people: pd.DataFrame, *, bag_lines: pd.Dat
             continue
         # New Products against the best in the same role.
         part = part.assign(**{"New Products Score": _best(part["New Products %"])})
-        part = weighted(part, measures)
+        if role == ATTENDANT:
+            # The designated responder: WhatsApp measures, still ranked with the attendants.
+            resp = part["Designated Responder"]
+            mine = {m for m, _, _ in RESPONDER_MEASURES}
+            off_card = [f"{m} Score" for m, _, _ in ATTENDANT_MEASURES if m not in mine]
+            part.loc[resp, off_card] = np.nan
+            part = pd.concat([weighted(part[~resp], measures), weighted(part[resp], RESPONDER_MEASURES)])
+        else:
+            part = weighted(part, measures)
         part["Role Rank"] = part["Weighted Score"].rank(ascending=False, method="min").astype("Int64")
         parts.append(part)
     t = pd.concat(parts)
