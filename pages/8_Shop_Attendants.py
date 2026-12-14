@@ -1441,6 +1441,9 @@ def _attendant_help(r: pd.Series) -> dict[str, list[str]]:
                          f"Online days on record: {_n(r.get('Online Days'))}",
                          f"Chats on those days: {_n(r.get('Online Chats'))} · answered within 3 min: {_n(r.get('Fast Replies'))}",
                          f"Share: {_pct(r['Answered in 3 min %'])}"],
+        "WhatsApp Conversion": [f"Shop's chats on the days they were at work: {_n(r.get('WhatsApp Chats'))}",
+                                f"Converted to a sale: {_n(r.get('WhatsApp Converted'))} ({_pct(r.get('WhatsApp Conversion %'))})",
+                                "Scored against the best shop's rate (best = 100), the website left out"],
         "Customer Service": [f"Forms with a staff rating: {_n(r.get('Rated Forms'))}",
                              f"Average rating: {_n(r['Service Rating'], 2)} out of 5"],
         "Customer Feedback": [f"Forms credited to their sales: {_n(r['Feedback'])} of {_n(r['Orders'])} sales ({_pct(r['Feedback %'])})",
@@ -1665,12 +1668,26 @@ def _attendant_view(inputs: dict, w: dict, location: str, person: str, role: str
     if chosen.empty:
         st.info(f"{person} isn't one of the {who}; their card is in the other view.")
         return
+    # The designated WhatsApp responder's card adds WhatsApp Conversion; chart and table show it too.
+    responder = weighted_scores.RESPONDER_MEASURES
+    shown_measures = measures + ([] if is_ba else
+                                 [m for m in responder if m[0] not in {n for n, _, _ in measures}])
+    if not is_ba and chosen["Designated Responder"].any():
+        st.caption("**" + ", ".join(f"{p} at {s}" for s, p in weighted_scores.DESIGNATED_RESPONDERS.items())
+                   + "** works the shop's WhatsApp, not the floor, so stays with the shop's attendants "
+                   "and in their ranking but is scored on the WhatsApp card: Respond Fast 25%, WhatsApp "
+                   "Conversion 35%, Basket Value 10%, Customer Capture 10%, Training 10%, Customer "
+                   "Service 5%, Attendance 5%. Floor targets, bulk and new products aren't on it.")
     _overall_card(chosen, "Name", measures, who)
-    _weighted_chart(chosen, "Name", measures,
+    _weighted_chart(chosen, "Name", shown_measures,
                     f"Weighted Score Card — {'Brand Ambassadors' if is_ba else 'Shop Attendants'}")
     basket = f"KES {scorecards.BASKET_TARGET:,}"
     for _, r in chosen.head(12).iterrows():
-        _weighted_card(r["Name"], r, measures, notes=_attendant_help(r), values={
+        card_measures = responder if bool(r.get("Designated Responder", False)) else measures
+        _weighted_card(r["Name"] + (" · WhatsApp responder" if card_measures is responder else ""),
+                       r, card_measures, notes=_attendant_help(r), values={
+            "WhatsApp Conversion": (_pct(r.get("WhatsApp Conversion %")),
+                                    f"{_n(r.get('WhatsApp Chats'))} chats on their days"),
             "Personal Target": (_money(r["Revenue"]),
                                 f"{_pct(r['Target %'])} of {_money(r['Target'])} · {int(r['Days Worked'])} days on the floor"),
             "Bulk Orders": (_money(r["Bulk Sales"]), f"{_pct(r['Bulk % of Target'])} of own target"),
@@ -1694,11 +1711,11 @@ def _attendant_view(inputs: dict, w: dict, location: str, person: str, role: str
                    "table. Pick a person at the top to see their card.")
     with st.container(border=True):
         cols = (["Role Rank", "Attendant / BA", "Location", "Shops Worked", "Weighted Score", "Weight Counted %"]
-                + [f"{m} Score" for m, _, _ in measures] + [f"{m} Points" for m, _, _ in measures]
+                + [f"{m} Score" for m, _, _ in shown_measures] + [f"{m} Points" for m, _, _ in shown_measures]
                 + ["Target", "Revenue", "Target %", "Days Worked", "Shop Share", "Orders",
                    "Bulk Sales", "Bulk % of Target", "Basket Value", "New Products %",
                    "Shop Avg Spend", "Expected Customers", "Customers Served", "Customer Target %",
-                   "Answered in 3 min %",
+                   "Answered in 3 min %", "WhatsApp Chats", "WhatsApp Conversion %",
                    "Service Rating", "Feedback %", "Captured %", "Training %", "Training Avg Score %",
                    "Attendance %"])
         grid.filterable_table(cards[[c for c in cols if c in cards]], pinned_columns=("Attendant / BA",),
