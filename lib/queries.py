@@ -5799,3 +5799,43 @@ LEFT JOIN denri_crm_branch b ON b.id = f.branch_id
 WHERE (f.submitted_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Nairobi')::DATE
       BETWEEN :start_date AND :end_date
 """
+
+# Every feedback form in the CRM, shaped as lib.feedback.load has always
+# returned it (it read the Google Sheet until the forms moved into Odoo).
+FEEDBACK_FORMS = r"""
+SELECT (f.submitted_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Nairobi') AS "Submitted",
+       COALESCE(f.partner_name, '') AS "Name", COALESCE(f.phone, '') AS "Phone",
+       COALESCE(b.name, '') AS "Branch",
+       NULLIF(f.rating, 0) AS "Experience", NULLIF(f.rating_staff, 0) AS "Assistance",
+       COALESCE(TRIM(SUBSTRING(f.answers FROM '(?m)^Source:\s*([^,\n]*)')), '') AS "Source",
+       COALESCE(f.form_kind, '') AS "Form Kind"
+FROM denri_crm_feedback f
+LEFT JOIN denri_crm_branch b ON b.id = f.branch_id
+WHERE f.submitted_at IS NOT NULL
+"""
+
+# --------------------------------------------------------------- training ---
+# The Training module (from 21 Nov 2026): each attendant's result for each
+# day's session. Missed sessions have no score; the module sets the status
+# (on_time / late / missed) itself.
+TRAINING_RESULTS = """
+SELECT r.date AS "Day", s.name AS "Tab", s.question_count AS "Questions",
+       (r.completed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Nairobi') AS "Submitted",
+       LOWER(TRIM(ru.login)) AS "Email", a.name AS "Typed Name", sh.name AS "Shop",
+       r.first_score AS "Score %", r.status AS "Status"
+FROM denri_training_result r
+JOIN denri_training_session s ON s.id = r.session_id
+JOIN denri_training_attendant a ON a.id = r.attendant_id
+LEFT JOIN res_users ru ON ru.id = COALESCE(r.user_id, a.user_id)
+LEFT JOIN denri_training_shop sh ON sh.id = COALESCE(r.shop_id, a.shop_id)
+WHERE r.date >= :since
+"""
+
+# The module's team list: everyone expected to answer.
+TRAINING_TEAM = """
+SELECT LOWER(TRIM(ru.login)) AS "Email", a.name AS "Name", sh.name AS "Location"
+FROM denri_training_attendant a
+JOIN res_users ru ON ru.id = a.user_id
+LEFT JOIN denri_training_shop sh ON sh.id = a.shop_id
+WHERE a.active
+"""

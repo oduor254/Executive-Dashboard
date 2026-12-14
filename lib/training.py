@@ -1,5 +1,10 @@
 """Daily sales training: the team's answers to the daily questionnaire.
 
+From MODULE_SINCE (21 Nov 2026) the training runs in Odoo's Training module:
+each day's session, every attendant's result (on time / late / missed) and
+the team list come from there. Before that, each month had its own Google
+Sheet, which is still read for those days.
+
 Each month has its own Google Sheet ("October 2026 Sales Team
 Questionaires"), with one tab per questionnaire ("12th October") holding the
 form's responses — Timestamp, Email address, Name, Location, Score ("80 /
@@ -25,9 +30,11 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from lib import feedback, sheets_sync, staff_numbers
+from lib import db, feedback, queries, sheets_sync, staff_numbers
 
-# One sheet per month; add each new month's sheet here.
+# The Training module takes over from this day; the sheets cover the days before.
+MODULE_SINCE = date(2026, 11, 21)
+# The months before the module, one sheet each (no new ones: the module has them).
 SPREADSHEETS = [
     "1PWv6NoxgCF0bBaJZZUql0eoBiBK5E3_6nvNvzIkwJ30",   # October 2026
     "1mNx9gtxJ_nwW1-ixr6d4CLixvrjSrqLhUJanNe0CMKQ",   # November 2026
@@ -152,18 +159,44 @@ def _past_sheet(sheet_id: str) -> tuple[str, dict[str, list[list[str]]]]:
     return _read_sheet(sheet_id)
 
 
-@st.cache_data(ttl=LIVE_SECONDS, show_spinner="Reading the sales training sheet…")
+def _module(sheet_roster: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, set]:
+    """The Training module's answers and team list, shaped as the sheets'.
+
+    Someone who answered the sheets under another email (Faith Dawe was
+    faithdawe65@ there, chunconteh@ in the module) keeps the sheet's, so
+    their history stays one person."""
+    team = db.run_query(queries.TRAINING_TEAM)
+    results = db.run_query(queries.TRAINING_RESULTS, {"since": MODULE_SINCE})
+    team["Location"] = team["Location"].map(location)
+    known = set(sheet_roster["Email"])
+    same = {e: (e if e in known else match_person(n, loc, sheet_roster) or e)
+            for e, n, loc in zip(team["Email"], team["Name"], team["Location"])}
+    team["Email"] = team["Email"].map(same)
+    results["Email"] = results["Email"].map(lambda e: same.get(e, e))
+    done = results[results["Status"] != "missed"]
+    answers = pd.DataFrame({
+        "Day": pd.to_datetime(done["Day"]).dt.date, "Tab": done["Tab"],
+        "Submitted": pd.to_datetime(done["Submitted"]), "Email": done["Email"],
+        "Typed Name": done["Typed Name"], "Typed Location": done["Shop"].map(location),
+        "Score %": done["Score %"].round(1), "Questions": done["Questions"],
+        "Answered": done["Questions"], "Completion %": 100.0,
+        "On Time": done["Status"] == "on_time",
+    })
+    # Every day a session was due, answered or not.
+    return answers, team[["Email", "Name", "Location"]], set(pd.to_datetime(results["Day"]).dt.date)
+
+
+@st.cache_data(ttl=LIVE_SECONDS, show_spinner="Reading the sales training…")
 def load() -> dict:
     """{"responses": one row per answer, "roster": the team list,
     "days": every questionnaire day, "skipped": copied tabs left out}.
 
-    The latest sheet in SPREADSHEETS (this month's) is read again every
-    LIVE_SECONDS, so a questionnaire's answers appear as they are sent; the
-    earlier months come from their own longer cache."""
+    Read again every LIVE_SECONDS, so a questionnaire's answers appear as
+    they are sent. The roster's From / Until say which days each person was
+    due: the sheet's people up to MODULE_SINCE, the module's from it."""
     frames, roster_rows, days, skipped = [], [], set(), []
     for sheet_id in SPREADSHEETS:
-        title, tabs = (_read_sheet(sheet_id) if sheet_id == SPREADSHEETS[-1]
-                       else _past_sheet(sheet_id))
+        title, tabs = _past_sheet(sheet_id)
         year_match = re.search(r"(20\d\d)", title)
         year = int(year_match.group(1)) if year_match else date.today().year
         seen: dict[frozenset, str] = {}
@@ -172,7 +205,7 @@ def load() -> dict:
                 roster_rows += [r[:3] for r in values if len(r) >= 3 and "@" in r[0]]
                 continue
             day = _tab_date(title, year)
-            if day is None or not values:
+            if day is None or not values or day >= MODULE_SINCE:
                 continue
             fingerprint = frozenset(tuple(r[:2]) for r in values[1:])
             if fingerprint and fingerprint in seen:
@@ -188,6 +221,19 @@ def load() -> dict:
     roster["Location"] = roster["Location"].map(location)
     roster = roster.drop_duplicates("Email")
 
+    module_answers, module_team, module_days = _module(roster)
+    on_sheet = roster["Email"].isin(module_team["Email"])
+    module_team = module_team.assign(**{
+        "From": [pd.NaT if e in set(roster["Email"]) else pd.Timestamp(MODULE_SINCE)
+                 for e in module_team["Email"]], "Until": pd.NaT})
+    roster = pd.concat([module_team,
+                        roster[~on_sheet].assign(From=pd.NaT,
+                                                 Until=pd.Timestamp(MODULE_SINCE) - pd.Timedelta(days=1))],
+                       ignore_index=True)
+    roster = roster.drop_duplicates("Email")
+    days |= module_days
+
+    frames.append(module_answers)
     responses = pd.concat([f for f in frames if not f.empty], ignore_index=True) \
         if any(not f.empty for f in frames) else pd.DataFrame()
     if not responses.empty:
@@ -236,6 +282,9 @@ def due(data: dict, days: list[date]) -> pd.DataFrame:
     whether they answered it and, if so, how they did."""
     roster, responses = data["roster"], data["responses"]
     rows = roster.assign(_k=1).merge(pd.DataFrame({"Day": days, "_k": 1}), on="_k").drop(columns="_k")
+    if "From" in rows:   # only the days each person was on the team
+        when = pd.to_datetime(rows["Day"])
+        rows = rows[~(when < rows["From"]) & ~(when > rows["Until"])].drop(columns=["From", "Until"])
     cols = ["Score %", "Completion %", "On Time"]
     if rows.empty or responses.empty:
         return rows.assign(Answered=False, **{c: np.nan for c in cols})

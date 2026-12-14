@@ -652,13 +652,7 @@ def _feedback_table(start_date: date, end_date: date, location: str, person: str
     try:
         responses = feedback.load()
     except feedback.FeedbackUnavailable as exc:
-        st.warning(
-            f"{exc} The feedback lives in the Google Sheet the POS Request Hub reads "
-            f"(\"{feedback.WORKSHEET}\" tab). Share that sheet with "
-            f"**{feedback.service_account_email()}** as a Viewer and this table fills in "
-            "on the next refresh.",
-            icon="🔒",
-        )
+        st.warning(f"{exc} The feedback comes from the CRM module's Feedback.", icon="🔒")
         return
 
     customers = db.run_query(queries.SHOP_ATTENDANT_CUSTOMERS,
@@ -870,7 +864,7 @@ def _training_today(location: str) -> None:
             else:
                 grid.filterable_table(waiting.sort_values(["Location", "Name"])[["Location", "Name"]],
                                       height=300, total=False)
-        st.caption(f"Reads the sheet every {training.LIVE_SECONDS} seconds while Auto-refresh is on · "
+        st.caption(f"Reads the Training module every {training.LIVE_SECONDS} seconds while Auto-refresh is on · "
                    f"last read {datetime.now():%H:%M:%S}. Today's answers join the figures below "
                    "once the day closes.")
 
